@@ -106,3 +106,67 @@ def test_bizjet_software_report():
            "text": "08u,qLeZq}tve`~YLvLvYZLKKZz0 WZzufRZWx\\*eaLL*Y}LvLKZWx\\*:mq*fy|*LetZatLL}e}a*vLeBBBZ,Ryv*jjjjj"}
     r = translate.translate(msg)
     assert r["summary"] == "Avionics software report, KBJC Denver → KSHV Shreveport"
+
+
+def test_southwest_full_record_reads_calibrated_airspeed():
+    # WN3905, 1 November 00:06 UTC; ADS-B had it at 37,012 ft. Mach 0.794 at 36,996 ft is
+    # 257 kt calibrated, which is what field 5 says.
+    msg = {"label": "37", "flight": "WN3905", "kind": "acars",
+           "text": "02LTVC3\r\n,V.OH,M5NH9G:Y)Y44H53CY)JDJHJD//DHY40H:44H)0/:H3R):HCYY4HC0RHY:JHC0JHZ44H3::4DC"}
+    r = translate.translate(msg)
+    assert r["summary"] == "Position report, 36,996 ft, Mach 0.794"
+    assert r["details"][2:] == ["Calibrated airspeed 257 kt", "True airspeed 455 kt", "Track 78°",
+                                "Wind 243° at 73 kt", "Outside air -55°C", "Fuel on board 18,400 lb",
+                                "ETA 02:25 UTC", "Gross weight 144,560 lb"]
+
+
+def test_southwest_low_altitude_record_reads_in_full():
+    # Four-character altitude below 10,000 ft, and an unsigned temperature that is above
+    # freezing: 235 kt true at Mach 0.360 is +7 C. This shape used to give a position only.
+    msg = {"label": "37", "flight": "WN2709", "kind": "acars",
+           "text": "02LTVC3\r\n,KSKH,FS9H9G:C)3C:H53C:)4//HD0DDHY3CHYJ4H)JDCH3/)CHCY:YH30YH34JHCC:HGG0H3J0YRC"}
+    r = translate.translate(msg)
+    assert r["summary"] == "Position report, 6,766 ft, Mach 0.360"
+    assert "Outside air 7°C" in r["details"] and "Calibrated airspeed 210 kt" in r["details"]
+
+
+def test_southwest_sixteen_field_record_has_report_time():
+    msg = {"label": "37", "flight": "WN3936", "kind": "acars",
+           "text": "08I1,R \r\nO,(KGOQ7HG7F:50W9:G2 RC09ARG:5RRCGA:SGWW:G0444GAA0AGRA 9GR4CGAAWGR5RGB94G :9AWRGRRR4A5"}
+    r = translate.translate(msg)
+    assert r["details"][2:4] == ["Reported 00:07:29 UTC", "Calibrated airspeed 238 kt"]
+    assert "Gross weight 135,240 lb" in r["details"]
+
+
+def test_southwest_short_records_give_eta_not_report_time():
+    eta = {"label": "37", "flight": "WN2489", "kind": "acars",
+           "text": "072U0)H\r\n5Q0WZ5LA4Z),I,Z,G(GZRC-)(H,JZAG)I(HKI"}
+    r = translate.translate(eta)
+    assert r["summary"] == "ETA report" and r["details"][2:] == ["ETA 02:52 UTC", "Fuel on board 21,100 lb"]
+    inr = {"label": "37", "flight": "WN1652", "kind": "acars",  # received 00:29 UTC
+           "text": "01(0/37\r\n)6WFZ)LC0Z33PUZ33O,ZNOMUZ0I73M3-,ZHN37MU17"}
+    r = translate.translate(inr)
+    assert r["summary"] == "In-range report"
+    assert r["details"][2:] == ["ETA 00:39 UTC", "Reported 00:28 UTC", "Fuel on board 12,900 lb"]
+
+
+def test_bizjet_position_reports_fuel_and_names_top_of_climb():
+    pos = {"label": "44", "flight": "XA889C", "kind": "acars",
+           "text": "03m0>x(qLJVDDDftx(-eVq-Dxq.!w>q.mf.qttxtqxxxxqxt(eqxxV$e"}
+    assert translate.translate(pos)["details"][-1] == "Fuel on board 9,600 lb"
+    toc = {"label": "44", "flight": "GS479L", "kind": "acars",
+           "text": "03T0HxJqLJVJ9Jftx-x-Dq(tPq.I2Hq.SITqttx(qxx-9qxJx-qxx($D"}
+    r = translate.translate(toc)
+    assert r["summary"] == "Top-of-climb report, 21,700 ft"
+    assert r["details"][-1] == "Fuel on board 2,500 lb"
+
+
+def test_bizjet_off_and_out_events_carry_eta_and_fuel():
+    off = {"label": "44", "flight": "ZD0726", "kind": "acars",
+           "text": "01*CCl~b_S?E'~nAlElL'bdc9#bdc12bAAl~bALE?bA(A(blAlO'"}
+    r = translate.translate(off)
+    assert r["summary"] == "Took off: KBJC Denver → KBPG Big Spring at 16:59 UTC"
+    assert [d for d in r["details"] if d][:2] == ["ETA 18:18 UTC", "Fuel on board 10,400 lb"]
+    out = {"label": "44", "flight": "GS412M", "kind": "acars",
+           "text": "04=nD'mVNH'!X+%\\'F''HV-zNqV-7=KV\\\\':V'H\\\\V''m#+"}
+    assert "Fuel on board 3,900 lb" in translate.translate(out)["details"]

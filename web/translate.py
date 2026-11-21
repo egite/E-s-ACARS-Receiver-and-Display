@@ -2026,7 +2026,14 @@ def translate_label44(msg):
     names = {"OUT": "Left the gate", "OFF": "Took off", "ON": "Landed", "IN": "Arrived at the gate"}
     time = next((p for p in parts[5:] if re.fullmatch(r"\d{4}", p)), None)
     where = "" if any("?" in p or "*" in p for p in parts[2:4]) else f": {parts[2]} \u2192 {parts[3]}"
-    return result("flight", f"{names[event]}{where}" + (f" at {hhmmss(time)}" if time else ""), [pos])
+    # After the date (MMDD) and the event time: OFF gives the ETA (90-120 min ahead) and fuel
+    # in thousands of pounds, OUT gives fuel. ON's later fields are too few here to name.
+    tail = {"OFF": ("eta", "fuel"), "OUT": ("fuel",)}.get(event, ())
+    extra = dict(zip(tail, parts[6:])) if len(parts) == 6 + len(tail) else {}
+    eta, fuel = extra.get("eta", ""), extra.get("fuel", "")
+    return result("flight", f"{names[event]}{where}" + (f" at {hhmmss(time)}" if time else ""),
+                  [f"ETA {hhmmss(eta)}" if re.fullmatch(r"\d{4}", eta) and int(eta[:2]) < 24 else None,
+                   f"Fuel on board {float(fuel) * 1000:,.0f} lb" if re.fullmatch(r"\d+\.\d", fuel) else None, pos])
 
 
 LABEL80_TYPES = {"POSRPT": "Position report", "INRANG": "In-range report", "DSPTCH": "Message to dispatch",
@@ -2193,6 +2200,16 @@ SOUTHWEST_KEYS = {
 }
 SOUTHWEST_SHAPE = (4, 4, 8, 8, 5, 3, 3, 4, 4, 4, 3, 3, 3, 3, 6)
 
+
+def southwest_full(shape):
+    """The full position record in any of its lengths: altitude in four characters below
+    10,000 ft, weight in five under 100,000 lb, and sometimes a sixteenth field with the
+    report time to the second. All 1,600 such reports in the archive had been read for their
+    position alone because the shape was matched exactly."""
+    core = (shape[:4], shape[5:14])
+    return (core == (SOUTHWEST_SHAPE[:4], SOUTHWEST_SHAPE[5:14]) and shape[4] in (4, 5)
+            and shape[14] in (5, 6) and (len(shape) == 15 or shape[15:] == (6,)))
+
 # The letters, for fields 0 and 1 - origin and destination ICAO codes. Read off directly
 # rather than attacked: Southwest's H1 position reports name the route in clear, so pairing
 # each label 37 report with the same flight's H1 report within half an hour gives known
@@ -2353,31 +2370,52 @@ def translate_southwest(msg):
         return southwest_text(head[:2], head, body)
     lat, lon = int(lat) / 1000, -int(lon) / 1000
     details = [southwest_route(head[:2], fields), latlon(lat, lon)]
-    summary = "Position report"
-    if tuple(len(f) for f in fields) == SOUTHWEST_SHAPE:
-        alt, mach = num(fields[4], *range(5)), num(fields[7], 1, 2, 3)
-        tas, fob = num(fields[6], 0, 1, 2), num(fields[8], 0, 1, 3)
-        eta, weight = num(fields[9], *range(4)), num(fields[14], *range(6))
+    kind = southwest_plain(head[:2], head[2:5])
+    summary = SOUTHWEST_TYPES.get(kind, (None, "Position report"))[1] if kind != "GAM" else "Southwest GAM report"
+    if southwest_full(tuple(len(f) for f in fields)):
+        # Read through the whole alphabet, marks included, so a space-padded value (" 6.2"
+        # tonnes of fuel, "  7" degrees) reads as a number rather than as a hole.
+        plain = [southwest_plain(head[:2], f) for f in fields]
+
+        def val(i, pattern=r"-?\d+(\.\d+)?"):
+            v = plain[i].replace(" ", "")
+            return v if re.fullmatch(pattern, v) else None
+
+        alt, cas, tas, mach, fob, eta = val(4, r"\d+"), val(5, r"\d+"), val(6, r"\d+"), val(7, r"\.\d{3}"), val(8), val(9, r"\d{4}")
+        weight, at = val(14, r"\d+"), val(15, r"\d{6}") if len(plain) > 15 else None
         # Track, wind and temperature, all confirmed against ADS-B once the archive could
         # pair the two: the track sits 8 degrees off the ADS-B heading at the median, and
         # feeding this wind into the wind triangle predicts ADS-B ground speed to 2.4 kt
         # (r=0.991) where airspeed alone is 19.5 kt out. Temperature tracks altitude at -0.976.
-        track, wind_dir, wind_kt = num(fields[10], 0, 1, 2), num(fields[11], 0, 1, 2), num(fields[12], 0, 1, 2)
-        sat = num(fields[13], 1, 2) if fields[13][0] not in table else None
-        summary += (f", {feet(int(alt))}" if alt else "") + (f", Mach {int(mach) / 1000:.3f}" if mach else "")
-        details += [f"True airspeed {int(tas)} kt" if tas else None,
+        # Above freezing it is unsigned ("  7"): Mach and true airspeed give the same +7.
+        track, wind_dir, wind_kt = val(10, r"\d+"), val(11, r"\d+"), val(12, r"\d+")
+        sat = val(13, r"-?\d+")
+        # Field 5 is calibrated airspeed: a median 0.33 kt from the CAS that the report's own
+        # Mach and altitude give (r=0.9998 over 28,751 reports; 14.5 kt shuffled). The
+        # sixteenth field, when present, is the report time to the second (within seconds
+        # of receipt on all 969).
+        summary = "Position report" + (f", {feet(int(alt))}" if alt else "") + (f", Mach {float(mach):.3f}" if mach else "")
+        details += [f"Reported {hhmmss(at)}" if at and int(at[:2]) < 24 else None,
+                    f"Calibrated airspeed {int(cas)} kt" if cas else None,
+                    f"True airspeed {int(tas)} kt" if tas else None,
                     f"Track {int(track)}\u00b0" if track else None,
                     f"Wind {int(wind_dir)}\u00b0 at {int(wind_kt)} kt" if wind_dir and wind_kt else None,
-                    f"Outside air -{int(sat)}\u00b0C" if sat else None,
-                    f"Fuel on board {int(fob) * 100:,} lb" if fob else None,
+                    f"Outside air {int(sat)}\u00b0C" if sat else None,
+                    f"Fuel on board {float(fob) * 1000:,.0f} lb" if fob else None,
                     f"ETA {hhmmss(eta)}" if eta and int(eta[:2]) < 24 else None,
                     f"Gross weight {int(weight):,} lb" if weight else None]
     else:
-        # The short variants carry a clock time, and sometimes fuel, in 4-character fields.
+        # The short variants carry clock times, and sometimes fuel, in 4-character fields.
+        # A lone time is the ETA: 45-175 minutes after receipt on ETA, climb and GAM reports.
+        # The in-range report has two, the ETA (about 10 min ahead) and the time it was sent
+        # (about 1 min before receipt).
         times = [t for f in fields if len(f) == 4 and (t := num(f, 0, 1, 2, 3)) and int(t[:2]) < 24]
         fuel = [v for f in fields if len(f) == 4 and f[2] == point and (v := num(f, 0, 1, 3))]
-        details += [f"Reported {hhmmss(times[0])}" if len(times) == 1 else None,
-                    f"Fuel on board {int(fuel[0]) * 100:,} lb" if len(fuel) == 1 else None]
+        if kind == "INR" and len(times) == 2:
+            details += [f"ETA {hhmmss(times[0])}", f"Reported {hhmmss(times[1])}"]
+        elif len(times) == 1:
+            details.append(f"ETA {hhmmss(times[0])}" if kind in ("ETA", "CLB", "GAM") else f"Reported {hhmmss(times[0])}")
+        details.append(f"Fuel on board {int(fuel[0]) * 100:,} lb" if len(fuel) == 1 else None)
     return result("position", summary, details,
                   position={"lat": lat, "lon": lon, "src": "Southwest label 37"})
 
@@ -2503,12 +2541,20 @@ def translate_bizjet(msg):
     alt, over, eta = num(fields[2], 0, 1, 2), num(fields[6], 0, 1, 2, 3), num(fields[7], 0, 1, 2, 3)
     if over and int(over[:2]) > 23:
         return None
-    summary = "Position report" + (f", {feet(int(alt) * 100)}" if alt else "")
+    # Field 5 is the UTC date as MMDD (the receive date on 2,846 of 2,867), not shown. Field 8
+    # is fuel on board in thousands of pounds, as in the clear form: it falls between
+    # consecutive reports of a flight in 620 of 636 pairs, at a median 2,800 lb/h.
+    fuel = num(fields[8], 0, 1, 2, 4)
+    letters = dict(zip(*BIZJET_LETTERS.get(msg["text"][:2], ("", ""))))
+    event = "".join(letters.get(c, "?") for c in fields[0][:3])
+    name = "Top-of-climb report" if event == "TOC" else "Position report"
+    summary = name + (f", {feet(int(alt) * 100)}" if alt else "")
     return result("position", summary,
                   [bizjet_route(msg["text"][:2], fields),
                    latlon(lat, lon),
                    f"Reported {hhmmss(over)}" if over else None,
-                   f"ETA {hhmmss(eta)}" if eta and int(eta[:2]) < 24 else None],
+                   f"ETA {hhmmss(eta)}" if eta and int(eta[:2]) < 24 else None,
+                   f"Fuel on board {int(fuel) * 100:,} lb" if fuel else None],
                   position={"lat": lat, "lon": lon, "src": "Business-aviation label 44"})
 
 
