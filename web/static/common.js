@@ -253,6 +253,24 @@ class TypeFilter {
 }
 
 // WebSocket with automatic reconnect; onData receives parsed objects.
+// A reader who has scrolled away from the top of a list is left where they are while it changes.
+const scrolledDown = (el) => el.scrollTop > 4;
+
+// Run render(), then scroll so that the first item still present stays at the same place on screen.
+// keyOf names an item across rebuilds; the item named by `prefer` is the one held if it is in view.
+function keepPlace(el, selector, keyOf, render, prefer) {
+  const box = el.getBoundingClientRect();
+  const seen = [...el.querySelectorAll(selector)]
+    .map((item) => ({ key: keyOf(item), rect: item.getBoundingClientRect() }))
+    .filter((s) => s.rect.bottom > box.top && s.rect.top < box.bottom)
+    .sort((a, b) => (b.key === prefer) - (a.key === prefer));
+  render();
+  if (!seen.length) return;
+  const now = new Map([...el.querySelectorAll(selector)].map((item) => [keyOf(item), item]));
+  const held = seen.find((s) => now.has(s.key));
+  if (held) el.scrollTop += now.get(held.key).getBoundingClientRect().top - held.rect.top;
+}
+
 function connectSocket(path, connEl, onData) {
   let retry = 1000;
   const open = () => {

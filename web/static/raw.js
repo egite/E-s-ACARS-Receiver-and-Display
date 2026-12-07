@@ -73,8 +73,12 @@ function addMessage(m) {
     return;
   }
   els.stream.querySelector(".empty")?.remove();
-  els.stream.prepend(renderMessage(m, true));
-  while (els.stream.children.length > MAX_SHOWN) els.stream.lastElementChild.remove();
+  const add = () => {
+    els.stream.prepend(renderMessage(m, true));
+    while (els.stream.children.length > MAX_SHOWN) els.stream.lastElementChild.remove();
+  };
+  if (scrolledDown(els.stream)) keepPlace(els.stream, ".msg", (li) => li.dataset.id, add);
+  else add();
 }
 
 els.stream.addEventListener("click", async (e) => {

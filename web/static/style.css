@@ -117,7 +117,7 @@ input[type=search], select {
 input[type=search] { width: 100%; }
 
 /* ---------- message stream */
-.stream { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; overflow-anchor: auto; }
+.stream { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; overflow-anchor: none; }
 .msg { padding: 7px 12px 8px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; cursor: pointer; }
 .msg:hover { background: var(--panel-2); }
 .msg.src-ACARS { border-left-color: var(--acars); }
@@ -187,6 +187,7 @@ input[type=search] { width: 100%; }
 .card.ACARS { border-left-color: var(--acars); }
 .card.VDL2 { border-left-color: var(--vdl2); }
 .card.both { border-left-color: var(--both); }
+.more-cards { flex: none; }
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .card.fresh { animation: cardflash 2s ease-out; }
 @keyframes cardflash { from { background: #2b3b52; } to { background: var(--panel-2); } }
@@ -221,7 +222,7 @@ input[type=search] { width: 100%; }
   background: transparent; border: 1px solid var(--line); color: var(--text); font-size: 20px; line-height: 1; cursor: pointer;
 }
 .close-btn:hover { background: var(--line); }
-.timeline.full { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 14px 10px; border-top: 0; }
+.timeline.full { overflow-anchor: none; flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 14px 10px; border-top: 0; }
 .tl { display: grid; grid-template-columns: 38px 58px minmax(0, 1fr); gap: 6px; padding: 3px 0; align-items: baseline; }
 .timeline.full .tl { padding: 6px 0; border-bottom: 1px solid #2a344180; }
 .tl time { color: var(--muted); font-family: var(--mono); font-size: 11px; }

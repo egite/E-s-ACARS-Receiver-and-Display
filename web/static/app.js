@@ -291,41 +291,46 @@ function sortedCards() {
   const list = [...state.aircraft.values()].filter(isVisibleCard);
   const total = (a) => (a.counts.ACARS || 0) + (a.counts.VDL2 || 0);
   const by = els.sort.value;
+  // Worked out once per flight: asking inside the comparison is slow with thousands of them.
+  const latest = by === "recent" ? new Map(list.map((a) => [a, lastShownTs(a)])) : null;
   list.sort((a, b) =>
     by === "count" ? total(b) - total(a) :
     by === "callsign" ? displayName(a).localeCompare(displayName(b)) :
-    lastShownTs(b) - lastShownTs(a));
+    latest.get(b) - latest.get(a));
   return list;
 }
 
-// While a flight is selected the list holds still: cards keep the order they had when it was selected,
-// flights that appear afterwards are added above them, and the scroll position follows the selected card.
+// While a flight is selected or the list is scrolled down, the list holds still: cards keep the order they had,
+// flights that appear afterwards are added above them, and what is on screen stays put.
 function freezeOrder(list) {
   state.frozen = { rank: new Map(list.map((a, i) => [a.key, i])), top: 0 };
 }
 
+// Only this many cards are drawn (thousands make the page crawl); "Show more" adds another batch.
+const CARD_BATCH = 200;
+let cardLimit = CARD_BATCH;
+let lastOrder = []; // every matching flight as last ordered, drawn or not
+
 function orderedCards() {
   const list = sortedCards();
-  const frozen = state.selected && state.frozen;
+  const frozen = state.frozen;
   if (!frozen) return list;
   for (const a of list) if (!frozen.rank.has(a.key)) frozen.rank.set(a.key, --frozen.top); // new arrival: on top
   return list.sort((a, b) => frozen.rank.get(a.key) - frozen.rank.get(b.key));
 }
 
-function cardTop(key) {
-  const card = key && els.cards.querySelector(`.card[data-key="${CSS.escape(key)}"]`);
-  return card ? card.getBoundingClientRect().top : null;
-}
-
 function renderCards() {
-  const list = orderedCards();
+  const list = lastOrder = orderedCards();
+  const shown = list.slice(0, cardLimit);
+  const picked = list.findIndex((a) => a.key === state.selected);
+  if (picked >= cardLimit) shown.push(list[picked]); // the selected flight is always drawn
+  const more = list.length > shown.length ? `<button type="button" class="btn more-cards">Show more (${num(list.length - shown.length)} not shown)</button>` : "";
   els.cardCount.textContent = list.length ? `(${num(list.length)})` : "";
   els.tabCount.textContent = list.length ? num(list.length) : "";
-  const before = state.selected ? cardTop(state.selected) : null;
-  setHtml(els.cards, list.length ? list.map(cardHtml).join("") :
+  const draw = () => setHtml(els.cards, list.length ? shown.map(cardHtml).join("") + more :
     `<div class="empty">No flights with messages match.</div>`);
-  const after = before === null ? null : cardTop(state.selected);
-  if (after !== null) els.cards.scrollTop += after - before;
+  if (state.selected || scrolledDown(els.cards)) keepPlace(els.cards, ".card", (c) => c.dataset.key, draw, state.selected);
+  else draw();
   renderDetail();
 }
 
@@ -379,9 +384,8 @@ function renderDetail() {
        <span>${esc(positionText(ac))}</span></div>`);
   // New messages are added at the top; keep the reader's place if they have scrolled down.
   const hist = els.history;
-  const top = hist.scrollTop, height = hist.scrollHeight;
-  renderHistory(hist);
-  if (top > 0) hist.scrollTop = top + (hist.scrollHeight - height);
+  if (!scrolledDown(hist)) renderHistory(hist);
+  else keepPlace(hist, ".tl", (li) => li.querySelector("[data-toggle]")?.dataset.toggle, () => renderHistory(hist));
 }
 
 function originalHtml(m) {
@@ -458,9 +462,30 @@ document.addEventListener("keydown", (e) => {
 L.DomEvent.disableClickPropagation(els.detail);
 L.DomEvent.disableScrollPropagation(els.detail);
 els.sort.addEventListener("change", () => {
-  if (state.selected) freezeOrder(sortedCards()); // a new sort order is an explicit request to reorder
+  if (state.frozen) freezeOrder(sortedCards()); // a new sort order is an explicit request to reorder
   renderCards();
 });
+// Hold the order as soon as the reader scrolls down; sort again once they are back at the top.
+els.cards.addEventListener("scroll", () => {
+  if (scrolledDown(els.cards)) {
+    if (!state.frozen) freezeOrder(lastOrder);
+  } else if (state.frozen && !state.selected) {
+    state.frozen = null;
+    queueRender();
+  }
+}, { passive: true });
+els.cards.addEventListener("click", (e) => {
+  if (!e.target.closest(".more-cards")) return;
+  cardLimit += CARD_BATCH;
+  renderCards();
+});
+// Changing a filter is also an explicit request to reorder.
+function refilter() {
+  cardLimit = CARD_BATCH;
+  if (!state.selected) state.frozen = null;
+  renderCards();
+  renderMap();
+}
 
 async function loadHistory(key) {
   try {
@@ -477,8 +502,8 @@ function select(key, panTo) {
     state.openOriginals.clear();
     els.history.scrollTop = 0;
   }
-  if (!key) state.frozen = null;
-  else if (!state.selected) freezeOrder([...els.cards.querySelectorAll(".card")].map((c) => ({ key: c.dataset.key })));
+  if (!key && !scrolledDown(els.cards)) state.frozen = null;
+  else if (key && !state.frozen) freezeOrder(lastOrder);
   state.selected = key;
   state.peek = false;
   if (key) loadHistory(key);
@@ -558,9 +583,9 @@ connectSocket("/ws", els.conn, (data) => {
   }
 });
 
-for (const el of [els.fTime]) el.addEventListener("change", () => { renderCards(); renderMap(); });
+for (const el of [els.fTime]) el.addEventListener("change", refilter);
 let textTimer;
-els.fText.addEventListener("input", () => { clearTimeout(textTimer); textTimer = setTimeout(() => { renderCards(); renderMap(); }, 150); });
+els.fText.addEventListener("input", () => { clearTimeout(textTimer); textTimer = setTimeout(refilter, 150); });
 
 applyOptionLabels();
 setView(loadPref("flights.view", "flights"));
